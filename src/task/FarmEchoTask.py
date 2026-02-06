@@ -59,7 +59,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
 
     def on_combat_check(self):
         if not self._in_realm:
-            self.incr_drop(self.pick_f(handle_claim=True))
+            self.incr_drop(self.pick_f(handle_claim=True), ocr=True)
         self.in_realm_check(20)
         return True
 
@@ -153,7 +153,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             else:
                 dropped = self.walk_find_echo()
                 logger.info(f'farm echo walk_find_echo {dropped}')
-            self.incr_drop(dropped)
+            self.incr_drop(dropped, ocr=True)
             if not self.bypass_end_wait:
                 if dropped and not self._has_treasure:
                     self.wait_until(self.in_combat, raise_if_not_found=False, time_out=5)
@@ -216,7 +216,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             if boss in ('Fenrico'):
                 while self.find_f_with_text():
                     self.sleep(1)
-                    self.incr_drop(self.pick_echo())
+                    self.incr_drop(self.pick_echo(), ocr=True)
                 try:
                     self.teleport_to_nearest_boss()
                     self.sleep(2)

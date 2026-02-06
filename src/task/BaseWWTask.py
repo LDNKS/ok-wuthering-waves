@@ -141,7 +141,7 @@ class BaseWWTask(BaseTask):
         no_echo_start = 0
         while time.time() - start < time_out:
             self.next_frame()
-            if self.pick_f():
+            if self.pick_echo():
                 self.log_debug('pick echo success')
                 self._stop_last_direction(last_direction)
                 return True
@@ -584,7 +584,8 @@ class BaseWWTask(BaseTask):
             self.walk_until_f(time_out=2, backward_time=0, raise_if_not_found=raise_if_not_found)
         self.sleep(1)
 
-    def yolo_find_echo(self, use_color=False, turn=True, update_function=None, time_out=8, threshold=0.5):
+    def yolo_find_echo(self, use_color=False, turn=True, update_function=None, time_out=8, threshold=0.5,
+                        low_confidence_threshold=0.35, edge_ratio=0.3):
         max_echo_count = 0
         if self.pick_echo():
             self.sleep(0.5)
@@ -594,21 +595,32 @@ class BaseWWTask(BaseTask):
         for i in range(4):
             if turn:
                 self.center_camera()
-            echos = self.find_echos(threshold=threshold)
-            max_echo_count = max(max_echo_count, len(echos))
-            self.log_debug(f'max_echo_count {max_echo_count}')
-            if echos:
-                self.log_info(f'yolo found echo {echos}')
-                # return self.walk_to_box(self.find_echos, time_out=15, end_condition=self.pick_echo), max_echo_count > 1
-                return self.walk_to_yolo_echo(update_function=update_function, time_out=time_out), max_echo_count > 1
+            
+            # 使用低阈值检测，获取最高置信度的结果
+            best_echo = self._get_best_echo(threshold=low_confidence_threshold)
+            
+            if best_echo:
+                max_echo_count = max(max_echo_count, 1)
+                
+                # 高置信度（≥ threshold）：直接走向声骸
+                if best_echo.confidence >= threshold:
+                    self.log_info(f'yolo found high confidence echo: {best_echo.confidence:.2f}')
+                    return self.walk_to_yolo_echo(update_function=update_function, time_out=time_out), max_echo_count > 1
+                
+                # 低置信度（< threshold 但 ≥ low_confidence_threshold）且在边缘：转向后再检测
+                turn_keys = self._get_edge_turn_keys(best_echo, edge_ratio)
+                if turn_keys:
+                    self.log_info(f'found low confidence echo at edge, turning {turn_keys}, conf={best_echo.confidence:.2f}')
+                    self.turn_direction(turn_keys)
+                    if self.find_echos(threshold=threshold):
+                        self.log_info(f'yolo found echo after turning')
+                        return self.walk_to_yolo_echo(update_function=update_function, time_out=time_out), max_echo_count > 1
+            
             if use_color:
                 color_percent = self.calculate_color_percentage(echo_color, front_box)
                 self.log_debug(f'pick_echo color_percent:{color_percent}')
                 if color_percent > color_threshold:
-                    # if self.debug:
-                    #     self.screenshot('echo_color_picked')
                     self.log_debug(f'found color_percent {color_percent} > {color_threshold}, walk now')
-                    # return self.walk_to_box(self.find_echos, time_out=15, end_condition=self.pick_echo), max_echo_count > 1
                     return self.walk_to_yolo_echo(update_function=update_function), max_echo_count > 1
             if not turn and i == 0:
                 return False, max_echo_count > 1
@@ -617,13 +629,62 @@ class BaseWWTask(BaseTask):
 
         self.center_camera()
         return False, max_echo_count > 1
+    
+    def _get_edge_turn_keys(self, echo, edge_ratio=0.3):
+        """
+        判断声骸是否在屏幕边缘，返回对应的转向键
+        
+        Args:
+            echo: 声骸检测结果
+            edge_ratio: 边缘区域比例
+            
+        Returns:
+            转向键列表，如 ['a', 'w']；如果不在边缘则返回 None
+        """
+        screen_width = self.frame.shape[1]
+        center_x = echo.x + echo.width / 2
+        
+        if center_x < screen_width * edge_ratio:
+            return ['a', 'w']  # 左边缘 → 左前45度
+        elif center_x > screen_width * (1 - edge_ratio):
+            return ['d', 'w']  # 右边缘 → 右前45度
+        return None
+    
+    def _get_best_echo(self, threshold=0.35):
+        """
+        获取最高置信度的声骸检测结果
+        
+        Args:
+            threshold: 检测阈值
+            
+        Returns:
+            最高置信度的检测结果，如果没有则返回 None
+        """
+        echos = og.my_app.yolo_detect(self.frame, threshold=threshold, label=0)
+        if not echos:
+            return None
+        return max(echos, key=lambda e: e.confidence)
 
     def center_camera(self):
         self.click(0.5, 0.5, down_time=0.2, key='middle')
         self.wait_until(self.in_combat, time_out=1)
 
     def turn_direction(self, direction):
-        if direction != 'w':
+        """
+        转向指定方向并将视角居中
+        
+        Args:
+            direction: 单个方向键(如 'a', 'd') 或方向键列表(如 ['a', 'w'] 表示左前45度)
+        """
+        if isinstance(direction, list):
+            # 多键同时按下，实现45度转向
+            for key in direction:
+                self.key_down(key)
+            self.sleep(0.05)
+            for key in direction:
+                self.key_up(key)
+            self.sleep(0.5)
+        elif direction != 'w':
             self.send_key(direction, down_time=0.05, after_sleep=0.5)
         self.center_camera()
 
@@ -633,11 +694,55 @@ class BaseWWTask(BaseTask):
             logger.debug(f'farm echo found echo move forward walk_until_f to find echo')
             return self.pick_f()
 
-    def incr_drop(self, dropped):
+    def incr_drop(self, dropped, ocr=False):
         if dropped:
             self.info['Echo Count'] = self.info.get('Echo Count', 0) + 1
             self.info['Echo per Hour'] = round(
                 self.info.get('Echo Count', 0) / max(time.time() - self.start_time, 1) * 3600)
+            
+            # 识别并统计主属性（仅4C任务使用）
+            if ocr:
+                self.sleep(0.5)  # 等待属性提示显示
+                
+                # 定义左侧中部的识别区域
+                box = self.box_of_screen(0, 0.35, 0.25, 0.65)
+                
+                # 定义主属性关键词
+                main_stat_keywords = [
+                    "攻击", "生命", "防御", "暴击率", "暴击伤害", 
+                    "共鸣效率", "冷凝", "热熔", "导电", "气动", 
+                    "衍射", "湮灭", "治疗"
+                ]
+                
+                # OCR识别
+                texts = self.ocr(box=box)
+                
+                # 只取y值最小的那一行（主属性行，上面一行）
+                main_stat = None
+                if texts:
+                    # 按y坐标排序，取最上面的文本
+                    sorted_texts = sorted(texts, key=lambda t: t.y)
+                    for text in sorted_texts:
+                        for keyword in main_stat_keywords:
+                            if keyword in text.name:
+                                main_stat = keyword
+                                break
+                        if main_stat:
+                            break
+                
+                if main_stat is None:
+                    main_stat = "未识别"
+                
+                # 初始化主属性统计字典
+                if not hasattr(self, '_echo_main_stats'):
+                    self._echo_main_stats = {}
+                
+                # 更新统计
+                self._echo_main_stats[main_stat] = self._echo_main_stats.get(main_stat, 0) + 1
+                
+                # 更新显示信息
+                for stat, count in self._echo_main_stats.items():
+                    self.info[f"主属性:{stat}"] = f"{count}个"
 
     def should_check_monthly_card(self):
         if self.next_monthly_card_start > 0:
