@@ -702,7 +702,7 @@ class BaseWWTask(BaseTask):
             
             # 识别并统计主属性（仅4C任务使用）
             if ocr:
-                self.sleep(0.5)  # 等待属性提示显示
+                self.sleep(1.0)  # 等待属性提示显示
                 
                 # 定义左侧中部的识别区域
                 box = self.box_of_screen(0, 0.35, 0.25, 0.65)
